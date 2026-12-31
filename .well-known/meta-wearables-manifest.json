@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "name": "Sensor Quest",
+  "description": "Test the camera, microphone, location, motion and wrist sensors with eight mini games.",
+  "appearance": {
+    "theme_color": "#FFC247",
+    "icon": { "src": "../icons/icon.svg", "type": "monochrome" }
+  }
+}
