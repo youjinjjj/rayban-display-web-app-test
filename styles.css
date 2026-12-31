@@ -1,0 +1,37 @@
+/* Additive display: black emits no light, so black is "transparent". */
+:root { --ink:#fff; --dim:#b9c0c8; --accent:#ffc247; --ok:#6df29a; --bad:#ff8a7a; --surface:#15191e; --line:#46505b; }
+* { box-sizing:border-box; }
+html, body, #app { width:100%; height:100%; }
+body { margin:0; background:#000; color:var(--ink); font:500 1.25rem/1.35 system-ui,"Noto Sans KR","Malgun Gothic",sans-serif; word-break:keep-all; overflow:hidden; }
+/* The glasses read this once at load, which is why the drag game has its own page. */
+html.drag body { touch-action:none; }
+h1,h2,p { margin:0; }
+button,input { font:inherit; color:inherit; }
+button { background:var(--surface); border:2px solid var(--line); border-radius:16px; padding:.55rem 1.1rem; cursor:pointer; }
+button.primary { border-color:var(--accent); color:var(--accent); font-weight:700; }
+:where(button,input):focus { outline:4px solid var(--accent); outline-offset:2px; background:#2b2415; }
+.screen { width:100%; height:100%; max-width:680px; margin:auto; padding:22px 24px; display:flex; flex-direction:column; gap:12px; min-height:0; }
+.top { display:flex; justify-content:space-between; align-items:baseline; gap:12px; }
+.top h1,.top h2 { font-size:1.7rem; line-height:1.2; }
+.top span { color:var(--dim); white-space:nowrap; }
+.grid { flex:1; min-height:0; display:grid; grid-template-columns:1fr 1fr; grid-auto-rows:minmax(0,1fr); gap:12px; }
+.tile { display:grid; grid-template-columns:44px minmax(0,1fr); align-items:center; gap:12px; text-align:left; padding:.3rem .8rem; }
+.tile svg { width:44px; height:44px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+.tile b { display:block; line-height:1.2; }
+.tile small { display:block; font-size:1rem; color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tile small.pass { color:var(--ok); } .tile small.fail { color:var(--bad); }
+.center { flex:1; min-height:0; overflow-y:auto; display:flex; flex-direction:column; justify-content:safe center; gap:16px; margin:0 -10px; padding:8px 10px; /* room for focus rings */ }
+.big { font-size:2.5rem; line-height:1.15; font-weight:750; }
+.note { color:var(--dim); font-size:1.1rem; }
+.warn { color:var(--bad); }
+.good { color:var(--ok); }
+.row { display:flex; gap:14px; } .row > * { flex:1; }
+.stars { font-size:3rem; line-height:1; color:var(--accent); letter-spacing:.1em; }
+.phrase { font-size:2.6rem; font-weight:750; color:var(--accent); }
+input { width:100%; background:var(--surface); border:2px solid var(--line); border-radius:16px; padding:.7rem 1rem; font-size:1.6rem; }
+input::placeholder { color:var(--dim); opacity:1; }
+.report { flex:1; min-height:0; overflow-y:auto; margin:0; padding:0; list-style:none; }
+.report li { display:grid; grid-template-columns:7.6rem 5.4rem minmax(0,1fr); gap:8px; padding:4px 0; border-bottom:1px solid #2b323a; font-size:1.05rem; }
+.report li span:last-child { color:var(--dim); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.stage { width:100%; height:100%; display:grid; place-items:center; }
+.stage canvas { display:block; }
