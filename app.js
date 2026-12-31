@@ -8,7 +8,7 @@ const KEY = 'sensorquest.v1';
 export const CAPS = {
   motion: '머리 방향', accel: '가속도', mic: '마이크', camera: '카메라',
   location: '위치', wrist: '손목 회전', drag: '드래그', dpad: '방향 입력',
-  tts: '음성 출력', text: '글자 입력', battery: '배터리', storage: '저장소',
+  ttsen: '영어 음성', ttsko: '한국어 음성', text: '글자 입력', battery: '배터리', storage: '저장소',
 };
 const LABEL = { pass: '✓ 정상', denied: '✕ 거부됨', fail: '✕ 안 됨', none: '– 미확인' };
 
@@ -112,17 +112,18 @@ function report() {
   focusSoon(back);
 }
 
-function intro(game, message) {
-  const start = h('button', { type: 'button', class: 'primary', onclick: () => play(game) }, message ? '다시 시도' : '시작');
+/** The start screen, or the same screen explaining why the last try stopped. */
+function intro(game, problem) {
+  const p = typeof problem === 'string' ? { title: problem } : problem;
+  const start = h('button', { type: 'button', class: 'primary', onclick: () => play(game) }, p ? '다시 시도' : '시작');
+  const body = p
+    ? [h('p', { class: 'big warn', role: 'status' }, p.title), p.help && h('p', {}, p.help), p.detail && h('p', { class: 'note' }, p.detail)]
+    : [h('p', { class: 'big' }, game.goal), h('p', {}, game.how), h('p', { class: 'note' }, game.privacy)];
   show(h('div', { class: 'screen' },
     h('header', { class: 'top' }, h('h2', {}, game.name), h('span', {}, game.tests)),
-    h('div', { class: 'center' },
-      message ? h('p', { class: 'warn', role: 'status' }, message) : null,
-      h('p', { class: 'big' }, game.goal),
-      h('p', {}, game.how),
-      h('p', { class: 'note' }, game.privacy)),
+    h('div', { class: 'center' }, ...body.filter(Boolean)),
     h('div', { class: 'row' }, start, h('button', { type: 'button', onclick: leave }, '목록으로'))));
-  focusSoon(start, message ? 400 : 0);
+  focusSoon(start, p ? 400 : 0);
 }
 
 function results(game, { stars = 0, text, input }) {
@@ -135,7 +136,7 @@ function results(game, { stars = 0, text, input }) {
     h('div', { class: 'center' },
       h('p', { class: 'stars', ariaLabel: `별 ${stars}개` }, '★'.repeat(stars) + '☆'.repeat(3 - stars)),
       h('p', { class: 'big' }, text),
-      ...game.caps.map((c) => {
+      ...[...game.caps, ...(game.extra ?? [])].map((c) => {
         const r = saved.caps[c] ?? { status: 'none', detail: '' };
         return h('p', { class: r.status === 'pass' ? 'good' : 'warn' },
           `${CAPS[c]} ${LABEL[r.status] ?? LABEL.none}${r.detail ? ` · ${r.detail}` : ''}`);
@@ -143,6 +144,18 @@ function results(game, { stars = 0, text, input }) {
       input ? h('p', { class: 'note' }, input) : null),
     h('div', { class: 'row' }, list, again)));
   focusSoon(list, 400);
+}
+
+/** What the page can see without a prompt: tells "not open to this app" from "refused". */
+async function captureFacts(cap) {
+  const [kind, permission] = cap === 'camera' ? ['videoinput', 'camera'] : ['audioinput', 'microphone'];
+  const quick = (promise) => Promise.race([promise, new Promise((r) => setTimeout(r, 1000))]).catch(() => null);
+  const devices = await quick(navigator.mediaDevices?.enumerateDevices?.() ?? Promise.resolve(null));
+  const state = (await quick(navigator.permissions?.query({ name: permission }) ?? Promise.resolve(null)))?.state;
+  return [
+    devices && `장치 ${devices.filter((d) => d.kind === kind).length}개`,
+    state && `권한 ${{ granted: '허용', denied: '거부', prompt: '미요청' }[state] ?? state}`,
+  ].filter(Boolean);
 }
 
 // ---------- Game context ----------
@@ -195,10 +208,18 @@ function play(game) {
       };
       requestAnimationFrame(tick);
     },
-    /** Camera or microphone. Resolves to null once the failure has been recorded. */
+    /** Camera or microphone. On failure resolves to null and leaves the reason in ctx.problem. */
     async capture(cap, constraints) {
-      const fail = (status, detail, message) => { mark(cap, status, detail); ctx.captureError = message; return null; };
-      if (!navigator.mediaDevices?.getUserMedia) return fail('fail', 'API 없음', '이 기기에서는 캡처를 쓸 수 없습니다.');
+      const name = CAPS[cap];
+      const fail = async (status, error, title, help) => {
+        const detail = [error, ...await captureFacts(cap)].join(' · ');
+        mark(cap, status, detail);
+        ctx.problem = { title, help, detail };
+        return null;
+      };
+      if (!navigator.mediaDevices?.getUserMedia) {
+        return fail('fail', 'API 없음', `이 기기에서는 ${name}를 쓸 수 없습니다`, '안경 소프트웨어를 v131 이상으로 업데이트하세요.');
+      }
       try {
         const stream = await navigator.mediaDevices.getUserMedia(constraints);
         const stop = () => stream.getTracks().forEach((t) => t.stop());
@@ -208,10 +229,18 @@ function play(game) {
         return stream;
       } catch (e) {
         if (!ctx.alive) return null;
-        if (e.name === 'NotAllowedError') return fail('denied', e.name, '권한이 거부됐습니다. 앱 메뉴의 Permissions에서 허용하세요.');
-        if (e.name === 'NotFoundError') return fail('fail', e.name, '입력 장치가 없습니다. 안경이라면 인증된 Developer Mode인지 확인하세요.');
-        if (e.name === 'NotReadableError') return fail('fail', e.name, '다른 앱이나 통화가 사용 중입니다. 끝낸 뒤 다시 시도하세요.');
-        return fail('fail', e.name, `시작하지 못했습니다 (${e.name}).`);
+        // The glasses answer NotFoundError, without a prompt, when capture is not open to this page.
+        if (e.name === 'NotFoundError') {
+          return fail('fail', e.name, `이 앱은 지금 ${name}를 쓸 수 없습니다`,
+            '권한 창이 안 떴다면 안경 소프트웨어 v131 이상, 개발자 계정의 본인 인증, Meta 계정 연결, Developer Mode를 차례로 확인하세요.');
+        }
+        if (e.name === 'NotAllowedError') {
+          return fail('denied', e.name, `${name} 권한이 거부됐습니다`, '앱 메뉴의 Permissions에서 허용한 뒤 다시 시도하세요.');
+        }
+        if (e.name === 'NotReadableError') {
+          return fail('fail', e.name, `${name}를 열지 못했습니다`, '다른 앱이나 통화가 쓰고 있다면 끝낸 뒤 다시 시도하세요.');
+        }
+        return fail('fail', e.name, `${name}를 시작하지 못했습니다`);
       }
     },
   };

@@ -138,50 +138,41 @@ async function headGame(ctx) {
 
 // ---------- Microphone ----------
 async function micGame(ctx) {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  const audio = AC ? new AC() : null; // created inside the click, so it may run
-  if (audio) ctx.cleanup(() => audio.close());
+  const audio = new AudioContext(); // created inside the click, so it may run
+  ctx.cleanup(() => audio.close());
   const stream = await ctx.capture('mic', { audio: true });
   if (!ctx.alive) return;
-  if (!stream && !ctx.captureError) return ctx.fail('화면이 가려져 마이크를 껐습니다.');
-  let analyser = null, buf;
-  if (stream && audio) {
-    await audio.resume();
-    if (!ctx.alive) return;
-    analyser = audio.createAnalyser();
-    analyser.fftSize = 1024;
-    buf = new Float32Array(analyser.fftSize);
-    audio.createMediaStreamSource(stream).connect(analyser);
-  }
+  if (!stream) return ctx.fail(ctx.problem ?? '화면이 가려져 마이크를 껐습니다.');
+  await Promise.race([audio.resume(), sleep(1500)]);
+  if (!ctx.alive) return;
+  const analyser = audio.createAnalyser();
+  analyser.fftSize = 1024;
+  const buf = new Float32Array(analyser.fftSize);
+  const source = audio.createMediaStreamSource(stream);
+  source.connect(analyser);
+
   const { g } = ctx.canvas('목소리 크기로 로켓을 띄우는 게임');
   let y = 300, vy = 0, clock = 0, floor = 0, samples = 0, peak = -100, level = 0;
-  let passedGates = 0, hits = 0, flash = 0, heard = false, usedKeys = false, kick = 0;
+  let passedGates = 0, hits = 0, flash = 0, heard = false;
   const gates = Array.from({ length: 10 }, (_, i) => ({ x: 760 + i * 260, y: rand(190, 410), done: false }));
-  ctx.onKey((key) => {
-    if (key !== 'ArrowUp' && key !== 'Enter') return Boolean(ARROWS[key]);
-    usedKeys = true; kick = 0.3;
-    return true;
-  });
+  ctx.onKey((key) => key === 'Enter' || Boolean(ARROWS[key]));
   ctx.loop((dt) => {
     clock += dt;
-    let db = -100;
-    if (analyser) {
-      analyser.getFloatTimeDomainData(buf);
-      let sum = 0;
-      for (const v of buf) sum += v * v;
-      db = clamp(10 * Math.log10(sum / buf.length + 1e-10), -80, 0);
-      peak = Math.max(peak, db);
-      if (clock < 1.2) floor = (floor * samples + db) / ++samples;
-    }
+    analyser.getFloatTimeDomainData(buf);
+    let sum = 0;
+    for (const v of buf) sum += v * v;
+    const db = clamp(10 * Math.log10(sum / buf.length + 1e-10), -80, 0);
+    peak = Math.max(peak, db);
     const ready = clock >= 1.2;
-    const raw = analyser && ready ? clamp((db - floor - 6) / 22, 0, 1) : 0;
+    if (!ready) floor = (floor * samples + db) / ++samples;
+    // Noise suppression can make silence read as -80 dB; without a floor every whisper would be full thrust.
+    const raw = ready ? clamp((db - Math.max(floor, -60) - 6) / 22, 0, 1) : 0;
     level += (raw - level) * Math.min(1, dt * 12);
-    if (!heard && ready && raw > 0.35) { heard = true; ctx.mark('mic', 'pass', '소리 감지됨'); }
+    if (!heard && raw > 0.35) { heard = true; ctx.mark('mic', 'pass', '소리 감지됨'); }
 
     if (ready) {
       // Loudness sets the speed, not the acceleration: stays controllable with a slow reaction.
-      vy += (150 - Math.max(level, kick > 0 ? 1 : 0) * 420 - vy) * Math.min(1, dt * 8);
-      kick -= dt;
+      vy += (150 - level * 420 - vy) * Math.min(1, dt * 8);
       y += vy * dt;
       if (y < 90 || y > 510) { y = clamp(y, 90, 510); vy = 0; }
     }
@@ -204,14 +195,13 @@ async function micGame(ctx) {
     line(g, [[30, 510], [30, 90]], C.line, 12);
     line(g, [[30, 510], [30, 510 - level * 420]], C.ok, 12);
     hud(g, `관문 ${passedGates}/10`, hits ? `충돌 ${hits}` : '',
-      analyser ? (ready ? '"아~" 소리를 내면 올라갑니다' : '잠깐 조용히: 주변 소음 측정 중') : '마이크 없음 · 위 방향키로 띄우기',
-      analyser ? C.dim : C.bad);
+      ready ? '소리를 내면 올라가고 멈추면 내려갑니다' : '잠깐 조용히: 주변 소음 측정 중');
+    text(g, '● 마이크 켜짐', 300, 36, 22, C.bad);
     if (!gates.every((gate) => gate.done)) return;
-    if (analyser && !heard) ctx.mark('mic', 'fail', `소리 약함 (최대 ${peak.toFixed(0)} dB)`);
+    if (!heard) ctx.mark('mic', 'fail', `소리 약함 (최대 ${peak.toFixed(0)} dB, ${audio.state})`);
     ctx.finish({
       stars: passedGates >= 9 ? 3 : passedGates >= 6 ? 2 : passedGates >= 3 ? 1 : 0,
       text: `관문 ${passedGates}개 통과`,
-      input: ctx.captureError ?? (usedKeys ? '방향키도 함께 사용했습니다.' : ''),
     });
   });
 }
@@ -226,7 +216,7 @@ const HUES = [
 async function cameraGame(ctx) {
   const stream = await ctx.capture('camera', { video: { width: { ideal: 480 }, height: { ideal: 640 } } });
   if (!ctx.alive) return;
-  if (!stream) return ctx.fail(ctx.captureError ?? '화면이 가려져 카메라를 껐습니다.');
+  if (!stream) return ctx.fail(ctx.problem ?? '화면이 가려져 카메라를 껐습니다.');
   const video = ctx.h('video', { muted: true, playsInline: true, autoplay: true, srcObject: stream });
   ctx.cleanup(() => { video.srcObject = null; });
   video.play().catch(() => { /* frames are checked below */ });
@@ -318,9 +308,10 @@ async function locationGame(ctx) {
   const onError = (e) => {
     if (!ctx.alive) return;
     if (here) { notice = '위치 신호가 끊겼습니다'; return; }
-    if (e.code === 1) { ctx.mark('location', 'denied'); ctx.fail('위치 권한이 거부됐습니다. 앱 메뉴의 Permissions에서 허용하세요.'); return; }
-    ctx.mark('location', 'fail', e.code === 3 ? '시간 초과' : '위치 확인 불가');
-    ctx.fail('위치를 받지 못했습니다. 폰 연결과 위치 서비스를 확인하세요.');
+    if (e.code === 1) { ctx.mark('location', 'denied'); ctx.fail({ title: '위치 권한이 거부됐습니다', help: '앱 메뉴의 Permissions에서 허용한 뒤 다시 시도하세요.' }); return; }
+    const detail = e.code === 3 ? '시간 초과' : '위치 확인 불가';
+    ctx.mark('location', 'fail', detail);
+    ctx.fail({ title: '위치를 받지 못했습니다', help: '폰이 연결돼 있는지, 폰의 Meta AI 앱에 위치 권한이 있는지 확인하세요.', detail });
   };
   navigator.geolocation.getCurrentPosition((p) => {
     if (!ctx.alive) return;
@@ -505,35 +496,71 @@ function dragGame(ctx) {
 }
 
 // ---------- Directions and speech ----------
-const DIRS = [['ArrowUp', '위', -Math.PI / 2], ['ArrowRight', '오른쪽', 0], ['ArrowDown', '아래', Math.PI / 2], ['ArrowLeft', '왼쪽', Math.PI]];
-async function echoGame(ctx) {
-  const { g } = ctx.canvas('들은 방향을 순서대로 따라 입력하는 게임');
-  const canSpeak = 'speechSynthesis' in window && 'SpeechSynthesisUtterance' in window;
-  let speech = canSpeak ? 'try' : 'off', spoken = false;
-  if (!canSpeak) ctx.mark('tts', 'fail', 'API 없음');
-  else ctx.cleanup(() => speechSynthesis.cancel());
-  const say = (word) => new Promise((resolve) => {
-    if (speech === 'off') return resolve();
-    const u = new SpeechSynthesisUtterance(word);
-    u.lang = 'ko-KR'; u.rate = 1.1;
-    let started = false;
-    const giveUp = (detail) => {
-      if (speech === 'off' || !ctx.alive) return resolve();
-      speech = 'off'; speechSynthesis.cancel();
-      if (!spoken) ctx.mark('tts', 'fail', detail);
-      resolve();
-    };
-    const timer = setTimeout(() => giveUp('응답 없음'), 5000);
-    u.onstart = () => { started = true; };
-    u.onend = () => {
-      clearTimeout(timer);
-      if (started && ctx.alive && speech !== 'off') { spoken = true; ctx.mark('tts', 'pass', '재생 완료'); }
-      resolve();
-    };
-    u.onerror = (e) => { clearTimeout(timer); giveUp(e.error); };
+const DIRS = [['ArrowUp', -Math.PI / 2], ['ArrowRight', 0], ['ArrowDown', Math.PI / 2], ['ArrowLeft', Math.PI]];
+// en-US is the only voice documented for the glasses, so Korean is checked on its own.
+const VOICES = [
+  { cap: 'ttsen', name: '영어', lang: 'en-US', hello: 'Can you hear this?', words: ['Up', 'Right', 'Down', 'Left'] },
+  { cap: 'ttsko', name: '한국어', lang: 'ko-KR', hello: '이 소리가 들리나요?', words: ['위', '오른쪽', '아래', '왼쪽'] },
+];
+
+/** Speaks once. Resolves to null when it finished, or to the reason it did not. */
+function speak(ctx, words, lang) {
+  return new Promise((resolve) => {
+    const u = new SpeechSynthesisUtterance(words);
+    u.lang = lang;
+    const timer = setTimeout(() => resolve('응답 없음'), 8000);
+    const done = (why) => { clearTimeout(timer); resolve(why); };
+    u.onend = () => done(null);
+    u.onerror = (e) => done(e.error || '알 수 없는 오류');
+    ctx.utterance = u; // keep a reference: a collected utterance never reports back
     speechSynthesis.speak(u);
   });
+}
 
+/** Events cannot prove that sound came out, so the wearer decides. */
+function hears(ctx, voice, step) {
+  return new Promise((resolve) => {
+    let why = null, turn = 0;
+    const status = ctx.h('p', { class: 'note', role: 'status' });
+    const play = async () => {
+      const mine = ++turn;
+      if (speechSynthesis.speaking || speechSynthesis.pending) speechSynthesis.cancel();
+      status.textContent = '재생 중';
+      const result = await speak(ctx, voice.hello, voice.lang);
+      if (mine !== turn || !ctx.alive) return;
+      why = result;
+      status.textContent = why ? `재생 실패: ${why}` : '재생이 끝났습니다. 안 들렸다면 안경 볼륨을 올리고 다시 들어 보세요.';
+    };
+    const answer = (heard) => {
+      turn++;
+      speechSynthesis.cancel();
+      ctx.mark(voice.cap, heard ? 'pass' : 'fail', heard ? '들림' : why ?? '소리 안 들림');
+      resolve(heard);
+    };
+    const button = (label, onclick, primary) => ctx.h('button', { type: 'button', class: primary ? 'primary' : '', onclick }, label);
+    const yes = button('들려요', () => answer(true), true);
+    ctx.screen(
+      ctx.h('header', { class: 'top' }, ctx.h('h2', {}, '음성 확인'), ctx.h('span', {}, `${step}/${VOICES.length}`)),
+      ctx.h('div', { class: 'center' },
+        ctx.h('p', { class: 'big' }, `${voice.name} 음성이 들리나요?`),
+        ctx.h('p', { class: 'phrase' }, voice.hello), status),
+      ctx.h('div', { class: 'row' }, yes, button('안 들려요', () => answer(false)), button('다시 듣기', play)));
+    ctx.focusSoon(yes, 400);
+    play();
+  });
+}
+
+async function echoGame(ctx) {
+  let voice = null;
+  if ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) {
+    ctx.cleanup(() => speechSynthesis.cancel());
+    for (const [i, v] of VOICES.entries()) {
+      if (await hears(ctx, v, i + 1)) voice = v; // Korean wins when both can be heard
+      if (!ctx.alive) return;
+    }
+  } else VOICES.forEach((v) => ctx.mark(v.cap, 'fail', 'API 없음'));
+
+  const { g } = ctx.canvas('들은 방향을 순서대로 따라 입력하는 게임');
   // The first four steps contain every direction, so one clean run checks all of them.
   const seq = [...shuffle([0, 1, 2, 3]), Math.floor(rand(0, 4)), Math.floor(rand(0, 4))];
   const seen = new Set();
@@ -543,7 +570,8 @@ async function echoGame(ctx) {
     await sleep(500);
     for (let i = 0; i < length && ctx.alive; i++) {
       lit = seq[i];
-      await Promise.all([say(DIRS[seq[i]][1]), sleep(550)]);
+      const [why] = await Promise.all([voice && speak(ctx, voice.words[seq[i]], voice.lang), sleep(550)]);
+      if (why) voice = null; // carry on with the arrows alone
       lit = -1;
       await sleep(160);
     }
@@ -551,7 +579,7 @@ async function echoGame(ctx) {
   };
   const end = () => ctx.finish({
     stars: cleared === 5 ? (wrong ? 2 : 3) : cleared >= 2 ? 1 : 0, text: `${cleared}단계 성공`,
-    input: speech === 'off' ? '음성 없이 화면 화살표로 진행했습니다.' : '',
+    input: voice ? '' : '음성 없이 화면 화살표로 진행했습니다.',
   });
   ctx.onKey((key) => {
     const i = DIRS.findIndex((d) => d[0] === key);
@@ -575,15 +603,17 @@ async function echoGame(ctx) {
   });
   ctx.loop(() => {
     clear(g);
-    const say2 = { listen: '듣기', answer: `${step}/${length}`, miss: '틀림', good: '정답' }[mode];
-    DIRS.forEach(([, name, a], i) => {
+    const centre = { listen: '듣기', answer: `${step}/${length}`, miss: '틀림', good: '정답' }[mode];
+    DIRS.forEach(([, a], i) => {
       const x = 300 + Math.cos(a) * 165, y = 295 + Math.sin(a) * 165, on = lit === i;
       circle(g, x, y, 58, on ? C.accent : C.line, on ? 9 : 4);
       arrow(g, x, y, a, 24, on ? C.accent : C.dim);
     });
-    text(g, say2, 300, 295, 40, mode === 'miss' ? C.bad : mode === 'good' ? C.ok : C.ink);
+    text(g, centre, 300, 295, 40, mode === 'miss' ? C.bad : mode === 'good' ? C.ok : C.ink);
     hud(g, `단계 ${cleared + 1}/5`, `기회 ${3 - wrong}`,
-      mode === 'answer' ? '같은 순서로 방향 입력' : speech === 'off' ? '음성 안 됨 · 화살표를 보세요' : '방향을 잘 들어 보세요', C.dim);
+      mode === 'answer' ? '이제 같은 순서로 스와이프하세요'
+        : voice ? `${voice.name}로 말하는 중` : '음성 없음 · 켜지는 화살표를 보세요',
+      mode === 'answer' ? C.accent : voice ? C.dim : C.bad);
   });
   playback();
 }
@@ -624,7 +654,7 @@ export const GAMES = [
     goal: '고개를 돌려 표적을 잡으세요', how: '가운데 원에 표적을 0.5초 담으면 잡힙니다. 40초 안에 8개.', privacy: '머리 움직임은 게임 조작에만 쓰고 저장하지 않습니다.' },
   { id: 'mic', name: '목소리 로켓', tests: '마이크', caps: ['mic'], start: micGame,
     icon: '<rect x="9" y="2.5" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v4"/>',
-    goal: '소리를 내서 로켓을 띄우세요', how: '"아~" 하면 올라가고 멈추면 내려갑니다. 관문 10개를 통과하세요.', privacy: '소리 크기만 재고, 녹음하거나 전송하지 않습니다.' },
+    goal: '소리를 내서 로켓을 띄우세요', how: '소리를 내면 올라가고 멈추면 내려갑니다. 관문 10개를 통과하세요.', privacy: '소리 크기만 재고, 녹음하거나 전송하지 않습니다.' },
   { id: 'camera', name: '색깔 사냥', tests: '카메라', caps: ['camera'], start: cameraGame,
     icon: '<rect x="2.5" y="6.5" width="19" height="13" rx="3"/><circle cx="12" cy="13" r="3.8"/><path d="M8 6.5 9.5 4h5L16 6.5"/>',
     goal: '주변에서 색을 찾아 찍으세요', how: '지정된 색 물건을 원 안에 채우면 자동으로 찍힙니다. 60초 안에 3개.', privacy: '영상은 안경 안에서만 처리하고, 게임이 끝나면 사라집니다.' },
@@ -637,9 +667,9 @@ export const GAMES = [
   { id: 'drag', name: '별자리 잇기', tests: '드래그', caps: ['drag'], start: dragGame,
     icon: '<circle cx="5" cy="18" r="2"/><circle cx="10" cy="7" r="2"/><circle cx="19" cy="5" r="2"/><path d="M6 16.2 9.2 8.8M12 6.6l5-1.1"/>',
     goal: '번호 순서대로 한 번에 이으세요', how: '1번에서 시작해 6번까지 드래그합니다. 중간에 놓으면 처음부터.', privacy: '권한이 필요 없는 테스트입니다.' },
-  { id: 'echo', name: '메아리', tests: '방향 입력, 음성 출력', caps: ['dpad', 'tts'], start: echoGame,
+  { id: 'echo', name: '메아리', tests: '방향 입력, 음성 출력', caps: ['dpad', 'ttsen'], extra: ['ttsko'], start: echoGame,
     icon: '<path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11"/>',
-    goal: '들은 순서대로 방향을 입력하세요', how: '안경이 방향을 말해 줍니다. 단계마다 하나씩 늘어납니다.', privacy: '스피커 소리는 옆 사람에게도 들릴 수 있습니다.' },
+    goal: '들은 순서대로 방향을 입력하세요', how: '먼저 음성이 들리는지 확인하고, 안경이 말한 방향을 스와이프로 따라 합니다.', privacy: '마이크는 쓰지 않으니 말로 대답하지 않아도 됩니다. 권한 창도 뜨지 않습니다.' },
   { id: 'text', name: '암호 해독', tests: '글자 입력', caps: ['text'], start: textGame,
     icon: '<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h.01M10 10h.01M13.5 10h.01M17 10h.01M8 14h8"/>',
     goal: '암호를 말하거나 써서 입력하세요', how: '입력칸을 누르면 받아쓰기, 손글씨, 키보드가 열립니다. 암호 3개.', privacy: '입력한 글자는 저장하거나 전송하지 않습니다.' },
